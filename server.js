@@ -3,8 +3,8 @@ import { URL } from "node:url";
 
 const PORT = Number(process.env.PORT || 3000);
 const HELIUS_API_KEY = process.env.HELIUS_API_KEY;
-const XAI_API_KEY = process.env.XAI_API_KEY;
-const XAI_MODEL = process.env.XAI_MODEL || "grok-4.7";
+const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY;
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const aiRequests = new Map();
 
 async function readJson(req, maxBytes = 12000) {
@@ -40,8 +40,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (url.pathname === "/api/ai-analysis" && req.method === "POST") {
-    if (!XAI_API_KEY) {
-      res.writeHead(503).end(JSON.stringify({ error: "Grok AI is not configured on the server yet." }));
+    if (!GOOGLE_API_KEY) {
+      res.writeHead(503).end(JSON.stringify({ error: "Gemini AI is not configured on the server yet. Add GOOGLE_API_KEY in Render." }));
       return;
     }
 
@@ -88,37 +88,32 @@ const server = http.createServer(async (req, res) => {
         "Token snapshot: " + JSON.stringify(snapshot)
       ].join("\n\n");
 
-      const upstream = await fetch("https://api.x.ai/v1/chat/completions", {
+      const endpoint = new URL(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`);
+      endpoint.searchParams.set("key", GOOGLE_API_KEY);
+      const upstream = await fetch(endpoint, {
         method: "POST",
-        headers: {
-          "Authorization": "Bearer " + XAI_API_KEY,
-          "Content-Type": "application/json"
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: XAI_MODEL,
-          messages: [
-            { role: "system", content: "You are a careful crypto market research analyst. Be evidence-based and explicit about uncertainty." },
-            { role: "user", content: prompt }
-          ],
-          temperature: 0.2,
-          max_completion_tokens: 700
+          systemInstruction: { parts: [{ text: "You are a careful crypto market research analyst. Be evidence-based and explicit about uncertainty." }] },
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 700 }
         }),
         signal: AbortSignal.timeout(30000)
       });
       if (!upstream.ok) {
         const detail = await upstream.text();
-        console.error("xAI request failed:", upstream.status, detail.slice(0, 500));
-        res.writeHead(502).end(JSON.stringify({ error: "Grok provider request failed. Check API access, model availability, and billing." }));
+        console.error("Gemini request failed:", upstream.status, detail.slice(0, 500));
+        res.writeHead(502).end(JSON.stringify({ error: "Gemini provider request failed. Check the API key, free-tier availability, model and rate limits." }));
         return;
       }
       const data = await upstream.json();
-      const analysis = data.choices?.[0]?.message?.content;
+      const analysis = data.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("\n").trim();
       if (!analysis) {
-        res.writeHead(502).end(JSON.stringify({ error: "Grok returned an empty analysis." }));
+        res.writeHead(502).end(JSON.stringify({ error: "Gemini returned an empty analysis." }));
         return;
       }
       res.writeHead(200).end(JSON.stringify({
-        model: data.model || XAI_MODEL,
+        model: GEMINI_MODEL,
         analysis,
         disclaimer: "AI interpretation of the supplied snapshot only. Not a prediction or investment recommendation."
       }));
@@ -126,7 +121,7 @@ const server = http.createServer(async (req, res) => {
       const status = error.message === "Request body too large." ? 413 : 400;
       res.writeHead(status).end(JSON.stringify({
         error: error.name === "TimeoutError" || error.name === "AbortError"
-          ? "Grok analysis timed out. Please try again."
+          ? "Gemini analysis timed out. Please try again."
           : error.message === "Request body too large." ? error.message : "Could not process AI analysis request."
       }));
     }
